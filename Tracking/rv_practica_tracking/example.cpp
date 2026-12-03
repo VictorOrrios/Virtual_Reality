@@ -1,3 +1,4 @@
+#include "glm/ext/matrix_float4x4.hpp"
 #include "glm/ext/matrix_transform.hpp"
 #include "opencv2/calib3d.hpp"
 #include "opencv2/core/mat.hpp"
@@ -73,6 +74,21 @@ glm::vec3 object_hand = glm::vec3(0.0f, 0.0f, 0.0f);
 glm::vec3 box2_pos(0.1,0,0);
 glm::vec3 box2_look(0,0,1);
 glm::vec3 box2_up(0,1,0);
+
+// Stereoscopia
+float EyeSeparation = 0.0065f; // Eye Separation
+float top, bottom, left, right;
+float Convergence = 1.0f; // Convergence
+float AspectRatio = 1.3333f; // Aspect Ratio
+float FOV = 45.0f; // FOV along Y in degrees
+float NearClipPlane = 0.01f; // Near Clipping Distance
+float FarClipPlane = 10.0f; // Far Clipping Distance
+float a,b,c;
+
+
+void renderStereoscopia(){
+
+}
 
 // converts cv::Mat of size 3x3 to glm::mat3
 bool fromCV2GLM_3x3(const cv::Mat& cvmat, glm::mat3* glmmat) {
@@ -186,6 +202,24 @@ bool isRotationMatrix(cv::Mat &R)
 
     return  cv::norm(I, shouldBeIdentity) < 1e-6;
 
+}
+
+glm::vec3 getRodriguesFirstRow(const glm::vec3& rvec)
+{
+    cv::Mat cv_rvec(3, 1, CV_32F);
+
+    cv_rvec.at<float>(0, 0) = rvec.x;
+    cv_rvec.at<float>(1, 0) = rvec.y;
+    cv_rvec.at<float>(2, 0) = rvec.z;
+
+    cv::Mat R;
+    cv::Rodrigues(cv_rvec, R);
+
+    return glm::vec3(
+        R.at<float>(0, 0),
+        R.at<float>(0, 1),
+        R.at<float>(0, 2)
+    );
 }
 
 int main(int argc, char **argv)
@@ -318,57 +352,81 @@ int main(int argc, char **argv)
         //		 -- Transformations and Rotations --
         //***************************************************
 
-        for(auto& marker: TheMarkers){
-            if(marker.id != 166) continue;
+        for (auto& marker : TheMarkers)
+        {
+            if (marker.id != 166)
+                continue;
 
-            glm::vec3 new_pos(0);
-            glm::vec3 new_look(0);
-            glm::vec3 new_up(0);
+            // Read marker vectors without modifying the originals.
+            cv::Mat rvec, tvec;
 
-            new_pos.x = marker.Tvec.at<float>(0);
-            new_pos.y = marker.Tvec.at<float>(1);
-            new_pos.z = marker.Tvec.at<float>(2);
-            glm::mat3 pos_correction(1.0);
-            pos_correction[1][1] *= -1;
-            pos_correction[2][2] *= -1;
-            new_pos = pos_correction*new_pos;
-            current_pos = new_pos*0.9f + current_pos*0.1f;
+            // Position correction: (x, y, z) -> (x, -y, -z)
+            const glm::mat3 position_correction(
+                1,  0,  0,
+                0, -1,  0,
+                0,  0, -1
+            );
 
-            float auxVal = marker.Rvec.at<float>(0);
-            marker.Rvec.at<float>(0) = marker.Rvec.at<float>(1);
-            marker.Rvec.at<float>(1) = auxVal;
-            cv::Mat aux;
-            cv::Rodrigues(marker.Rvec, aux);
-            new_look.x = aux.at<float>(0);
-            new_look.y = aux.at<float>(1);
-            new_look.z = aux.at<float>(2);
-            glm::mat3 rot_correction(0.0);
-            rot_correction[0][1] = -1;
-            rot_correction[1][0] = 1;
-            rot_correction[2][2] = -1;
-            new_look = rot_correction*new_look;
-            look_vector = new_look*0.5f + look_vector*0.5f;
+            // Original look correction:
+            // (x, y, z) -> (y, -x, -z)
+            const glm::mat3 look_correction(
+                 0,  -1,  0,
+                1,  0,  0,
+                 0,  0, -1
+            );
 
-            marker.Rvec.at<float>(1) = marker.Rvec.at<float>(0);
-            marker.Rvec.at<float>(0) = auxVal;
+            // Original up correction:
+            // (x, y, z) -> (-x, z, y)
+            const glm::mat3 up_correction(
+                -1,  0,  0,
+                 0,  0,  1,
+                 0,  1,  0
+            );
 
-            auxVal = marker.Rvec.at<float>(1);
-            marker.Rvec.at<float>(1) = marker.Rvec.at<float>(2);
-            marker.Rvec.at<float>(2) = auxVal;
+            // (x, y, z) -> (y, x, z)
+            const glm::mat3 look_permutation(
+                0, 1, 0,
+                1, 0, 0,
+                0, 0, 1
+            );
 
-            cv::Rodrigues(marker.Rvec, aux);
+            // (x, y, z) -> (x, z, y)
+            const glm::mat3 up_permutation(
+                1, 0, 0,
+                0, 0, 1,
+                0, 1, 0
+            );
 
-            new_up.x = aux.at<float>(0);
-            new_up.y = aux.at<float>(1);
-            new_up.z = aux.at<float>(2);
-            glm::mat3 rot_correction_2(0.0);
-            rot_correction_2[0][0] = -1;
-            rot_correction_2[1][2] = 1;
-            rot_correction_2[2][1] = 1;
-            new_up = rot_correction_2*new_up;
-            up_vector = new_up*0.5f + up_vector*0.5f;
+            marker.Rvec.convertTo(rvec, CV_32F);
+            marker.Tvec.convertTo(tvec, CV_32F);
 
+            rvec = rvec.reshape(1, 3);
+            tvec = tvec.reshape(1, 3);
 
+            glm::vec3 R(rvec.at<float>(0, 0), rvec.at<float>(1, 0),
+                        rvec.at<float>(2, 0));
+
+            glm::vec3 T(tvec.at<float>(0, 0), tvec.at<float>(1, 0),
+                        tvec.at<float>(2, 0));
+
+            // Position.
+            glm::vec3 new_pos = position_correction * T;
+
+            // Look: permutation -> Rodrigues -> correction.
+            glm::vec3 look_rvec = look_permutation * R;
+
+            glm::vec3 new_look =
+                look_correction * getRodriguesFirstRow(look_rvec);
+
+            // Up: permutation -> Rodrigues -> correction.
+            glm::vec3 up_rvec = up_permutation * R;
+
+            glm::vec3 new_up = up_correction * getRodriguesFirstRow(up_rvec);
+
+            // Original smoothing.
+            current_pos = new_pos * 0.9f + current_pos * 0.1f;
+            look_vector = new_look * 0.5f + look_vector * 0.5f;
+            up_vector = new_up * 0.5f + up_vector * 0.5f;
         }
 
         //***************************************************
@@ -415,126 +473,182 @@ int main(int argc, char **argv)
         //				  -- RENDERING --
         //***************************************************
 
-
-        // TEXTURES
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tools->m_textures[0]);
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_2D, tools->m_textures[1]);
-
-        // activate shader
-        ourShader.use();
-        // set camera view matrix
-        ourShader.setMat4("view", current_view);
-
-        // LIGHTS
-        ourShader.setVec3("light_position", light_position);
-        ourShader.setVec3("light.direction", 0.0f, 0.0f, -1.0f);
-        ourShader.setVec3("light.ambient", 0.5f, 0.5f, 0.5f);
-        ourShader.setVec3("light.diffuse", 0.75f, 0.75f, 0.75f);
-        ourShader.setVec3("light.specular", 0.5f, 0.5f, 0.5f);
-
-        // material properties
-        ourShader.setFloat("material.shininess", 0.4f);
-
-        ourShader.setMat4("projection", projection);
-
-        // BOX1
-        glBindVertexArray(tools->m_VAOs[2]);
-        // calculate the model matrix for each object and pass it to shader before drawing
-        glm::mat4 model = glm::mat4(1.0f);
-        // sets model matrix
-        ourShader.setMat4("model", model);
-
-        // draws
-        glDrawArrays(GL_TRIANGLES, 0, 36);
-        glBindVertexArray(0);
-
-        // BOX2
-        glBindVertexArray(tools->m_VAOs[2]);
-        // calculate the model matrix for each object and pass it to shader before drawing
         glm::mat4 model2 = glm::mat4(1.0f);
 
+        for (auto& marker : TheMarkers)
+        {
+            if (marker.id != 85)
+                continue;
 
+            // Position correction: (x, y, z) -> (x, y, -z)
+            const glm::mat3 position_correction(
+                1, 0,  0,
+                0, 1,  0,
+                0, 0, -1
+            );
 
-        for(auto& marker: TheMarkers){
-            if(marker.id != 85) continue;
+            // Look permutation: (x, y, z) -> (y, x, z)
+            const glm::mat3 look_permutation(
+                0, 1, 0,
+                1, 0, 0,
+                0, 0, 1
+            );
 
-            glm::vec3 new_pos(0);
-            glm::vec3 new_look(0);
-            glm::vec3 new_up(0);
+            // Original look correction: (x, y, z) -> (-y, -x, -z)
+            const glm::mat3 look_correction(
+                 0, -1,  0,
+                -1,  0,  0,
+                 0,  0, -1
+            );
 
-            new_pos.x = marker.Tvec.at<float>(0);
-            new_pos.y = marker.Tvec.at<float>(1);
-            new_pos.z = marker.Tvec.at<float>(2);
-            glm::mat3 pos_correction(1.0);
-            pos_correction[0][1] = 1;
-            pos_correction[1][0] = 1;
-            pos_correction[2][2] = 1;
-            new_pos = pos_correction*new_pos;
-            box2_pos = new_pos*0.9f + box2_pos*0.1f;
+            // Up permutation: (x, y, z) -> (x, z, y)
+            const glm::mat3 up_permutation(
+                1, 0, 0,
+                0, 0, 1,
+                0, 1, 0
+            );
 
-            float auxVal = marker.Rvec.at<float>(0);
-            marker.Rvec.at<float>(0) = marker.Rvec.at<float>(1);
-            marker.Rvec.at<float>(1) = auxVal;
-            cv::Mat aux;
-            cv::Rodrigues(marker.Rvec, aux);
-            new_look.x = aux.at<float>(0);
-            new_look.y = aux.at<float>(1);
-            new_look.z = aux.at<float>(2);
-            glm::mat3 rot_correction(0.0);
-            rot_correction[0][1] = -1;
-            rot_correction[1][0] = 1;
-            rot_correction[2][2] = -1;
-            new_look = rot_correction*new_look;
-            //box2_look = new_look*0.5f + box2_look*0.5f;
+            // Original up correction: (x, y, z) -> (-x, z, y)
+            const glm::mat3 up_correction(
+                -1, 0, 0,
+                 0, 0, 1,
+                 0, 1, 0
+            );
 
-            marker.Rvec.at<float>(1) = marker.Rvec.at<float>(0);
-            marker.Rvec.at<float>(0) = auxVal;
+            // Read marker vectors without modifying the originals.
+            cv::Mat rvec, tvec;
 
-            auxVal = marker.Rvec.at<float>(1);
-            marker.Rvec.at<float>(1) = marker.Rvec.at<float>(2);
-            marker.Rvec.at<float>(2) = auxVal;
+            marker.Rvec.convertTo(rvec, CV_32F);
+            marker.Tvec.convertTo(tvec, CV_32F);
 
-            cv::Rodrigues(marker.Rvec, aux);
+            rvec = rvec.reshape(1, 3);
+            tvec = tvec.reshape(1, 3);
 
-            new_up.x = aux.at<float>(0);
-            new_up.y = aux.at<float>(1);
-            new_up.z = aux.at<float>(2);
-            glm::mat3 rot_correction_2(0.0);
-            rot_correction_2[0][0] = -1;
-            rot_correction_2[1][2] = 1;
-            rot_correction_2[2][1] = 1;
-            new_up = rot_correction_2*new_up;
-            //box2_up = new_up*0.5f + box2_up*0.5f;
+            glm::vec3 R(
+                rvec.at<float>(0, 0),
+                rvec.at<float>(1, 0),
+                rvec.at<float>(2, 0)
+            );
+
+            glm::vec3 T(
+                tvec.at<float>(0, 0),
+                tvec.at<float>(1, 0),
+                tvec.at<float>(2, 0)
+            );
+
+            // Position.
+            glm::vec3 new_pos = position_correction * T;
+            new_pos.z += 0.2f;
+
+            box2_pos = new_pos * 0.9f + box2_pos * 0.1f;
+
+            // Look: permutation -> Rodrigues -> correction.
+            glm::vec3 look_rvec = look_permutation * R;
+
+            glm::vec3 new_look =
+                look_correction * getRodriguesFirstRow(look_rvec);
+
+            box2_look = new_look * 0.5f + box2_look * 0.5f;
+
+            // Up: permutation -> Rodrigues -> correction.
+            glm::vec3 up_rvec = up_permutation * R;
+
+            glm::vec3 new_up =
+                up_correction * getRodriguesFirstRow(up_rvec);
+
+            box2_up = new_up * 0.5f + box2_up * 0.5f;
         }
 
-        box2_pos.z = -0.1; // Lock to plane
         model2 = glm::lookAt(box2_pos, box2_look, box2_up);
-        // sets model matrix
-        ourShader.setMat4("model", model2);
 
-        // draws
-        glDrawArrays(GL_TRIANGLES, 0, 36);
-        glBindVertexArray(0);
+        auto render = [&](glm::mat4& view, glm::mat4& proj){
+            // TEXTURES
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tools->m_textures[0]);
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, tools->m_textures[1]);
 
-        ourShader.setInt("material.specular", 0);
+            // activate shader
+            ourShader.use();
+            // set camera view matrix
+            ourShader.setMat4("view", view);
 
-        // FLOOR
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D, tools->m_textures[2]);
-        glBindVertexArray(tools->m_VAOs[1]);
-        ourShader.setMat4("model", model);
-        glDrawArrays(GL_TRIANGLES, 0, 6);
-        glBindVertexArray(0);
+            // LIGHTS
+            ourShader.setVec3("light_position", light_position);
+            ourShader.setVec3("light.direction", 0.0f, 0.0f, -1.0f);
+            ourShader.setVec3("light.ambient", 0.5f, 0.5f, 0.5f);
+            ourShader.setVec3("light.diffuse", 0.75f, 0.75f, 0.75f);
+            ourShader.setVec3("light.specular", 0.5f, 0.5f, 0.5f);
 
-        // limpiamos buffer de profundidad
+            // material properties
+            ourShader.setFloat("material.shininess", 0.4f);
+
+            ourShader.setMat4("projection", proj);
+
+            // BOX1
+            glBindVertexArray(tools->m_VAOs[2]);
+            // calculate the model matrix for each object and pass it to shader before drawing
+            glm::mat4 model = glm::mat4(1.0f);
+            // sets model matrix
+            ourShader.setMat4("model", model);
+
+            // draws
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+            glBindVertexArray(0);
+
+            // BOX2
+            glBindVertexArray(tools->m_VAOs[2]);
+            // sets model matrix
+            ourShader.setMat4("model", model2);
+
+            // draws
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+            glBindVertexArray(0);
+
+            ourShader.setInt("material.specular", 0);
+
+            // FLOOR
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, tools->m_textures[2]);
+            glBindVertexArray(tools->m_VAOs[1]);
+            ourShader.setMat4("model", model);
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glBindVertexArray(0);
+
+            // limpiamos buffer de profundidad
+            glClear(GL_DEPTH_BUFFER_BIT);
+
+            // Only last mask
+            glUseProgram(0);
+        };
+
+        // Ojo izquierdo
+        top = NearClipPlane * tan(FOV/2);
+        bottom = -top;
+        a = AspectRatio * tan(FOV/2) * Convergence;
+        b = a - EyeSeparation/2;
+        c = a + EyeSeparation/2;
+        left = -b * NearClipPlane/Convergence;
+        right = c * NearClipPlane/Convergence;
+        auto projection_left_eye = glm::frustum(left, right, bottom, top, NearClipPlane, FarClipPlane);
+
+        glColorMask(true, false, false, false);
+        render(current_view, projection_left_eye);
         glClear(GL_DEPTH_BUFFER_BIT);
 
-        // Only last mask
-        glUseProgram(0);
+        // Ojo derecho
+        top = NearClipPlane * tan(FOV/2);
+        bottom = -top;
+        a = AspectRatio * tan(FOV/2) * Convergence;
+        b = a - EyeSeparation/2;
+        c = a + EyeSeparation/2;
+        left = -c * NearClipPlane/Convergence;
+        right = b * NearClipPlane/Convergence;
+        auto projection_right_eye = glm::frustum(left, right, bottom, top, NearClipPlane, FarClipPlane);
 
-
+        glColorMask(false, true, true, false);
+        render(current_view, projection_right_eye);
+        glClear(GL_DEPTH_BUFFER_BIT);
         // ***************************
         //         - WEBCAM -
         // ***************************
