@@ -76,7 +76,13 @@ glm::vec3 box2_look(0,0,1);
 glm::vec3 box2_up(0,1,0);
 
 // Stereoscopia
-float EyeSeparation = 0.0065f; // Eye Separation
+enum StereoMode {
+    NONE,
+    TOE_IN,
+    OFF_AXIS
+};
+const StereoMode stereoMode = StereoMode::NONE;
+float EyeSeparation = 0.0032f; // Eye Separation
 float top, bottom, left, right;
 float Convergence = 1.0f; // Convergence
 float AspectRatio = 1.3333f; // Aspect Ratio
@@ -622,33 +628,90 @@ int main(int argc, char **argv)
             glUseProgram(0);
         };
 
-        // Ojo izquierdo
-        top = NearClipPlane * tan(FOV/2);
-        bottom = -top;
-        a = AspectRatio * tan(FOV/2) * Convergence;
-        b = a - EyeSeparation/2;
-        c = a + EyeSeparation/2;
-        left = -b * NearClipPlane/Convergence;
-        right = c * NearClipPlane/Convergence;
-        auto projection_left_eye = glm::frustum(left, right, bottom, top, NearClipPlane, FarClipPlane);
+        auto toeInView = [&](float eyeOffset) -> glm::mat4
+        {
+            const glm::vec3 forward = glm::normalize(look_vector);
+            const glm::vec3 right = glm::normalize(
+                glm::cross(forward, up_vector)
+            );
 
-        glColorMask(true, false, false, false);
-        render(current_view, projection_left_eye);
-        glClear(GL_DEPTH_BUFFER_BIT);
+            // Both eyes converge on this same point.
+            const glm::vec3 convergencePoint =
+                current_pos + forward * Convergence;
 
-        // Ojo derecho
-        top = NearClipPlane * tan(FOV/2);
-        bottom = -top;
-        a = AspectRatio * tan(FOV/2) * Convergence;
-        b = a - EyeSeparation/2;
-        c = a + EyeSeparation/2;
-        left = -c * NearClipPlane/Convergence;
-        right = b * NearClipPlane/Convergence;
-        auto projection_right_eye = glm::frustum(left, right, bottom, top, NearClipPlane, FarClipPlane);
+            // Move the eye along the camera's local horizontal axis.
+            const glm::vec3 eyePosition =
+                current_pos + right * eyeOffset;
 
-        glColorMask(false, true, true, false);
-        render(current_view, projection_right_eye);
-        glClear(GL_DEPTH_BUFFER_BIT);
+            return glm::lookAt(
+                eyePosition,
+                convergencePoint,
+                up_vector
+            );
+        };
+
+        auto offAxisView = [&](float eyeOffset) -> glm::mat4
+        {
+            const glm::vec3 forward = glm::normalize(look_vector);
+            const glm::vec3 right = glm::normalize(
+                glm::cross(forward, up_vector)
+            );
+
+            // Move the eye along the camera's local horizontal axis.
+            const glm::vec3 eyePosition =
+                current_pos + right * eyeOffset;
+
+            return glm::lookAt(
+                eyePosition,
+                forward,
+                up_vector
+            );
+        };
+
+        glm::mat4 leftView = current_view;
+        glm::mat4 rightView = current_view;
+        const float halfEyeSeparation = EyeSeparation * 0.5f;
+
+        if(stereoMode == StereoMode::NONE){
+            render(current_view, projection);
+            glClear(GL_DEPTH_BUFFER_BIT);
+        }else{
+            if (stereoMode == StereoMode::TOE_IN){
+                leftView  = toeInView(-halfEyeSeparation);
+                rightView = toeInView( halfEyeSeparation);
+            }else if (stereoMode == StereoMode::OFF_AXIS) {
+                leftView  = offAxisView(-halfEyeSeparation);
+                rightView = offAxisView( halfEyeSeparation);
+            }
+
+            // Ojo izquierdo
+            top = NearClipPlane * tan(FOV/2);
+            bottom = -top;
+            a = AspectRatio * tan(FOV/2) * Convergence;
+            b = a - EyeSeparation/2;
+            c = a + EyeSeparation/2;
+            left = -b * NearClipPlane/Convergence;
+            right = c * NearClipPlane/Convergence;
+            auto projection_left_eye = glm::frustum(left, right, bottom, top, NearClipPlane, FarClipPlane);
+
+            glColorMask(true, false, false, false);
+            render(leftView, projection_left_eye);
+            glClear(GL_DEPTH_BUFFER_BIT);
+
+            // Ojo derecho
+            top = NearClipPlane * tan(FOV/2);
+            bottom = -top;
+            a = AspectRatio * tan(FOV/2) * Convergence;
+            b = a - EyeSeparation/2;
+            c = a + EyeSeparation/2;
+            left = -c * NearClipPlane/Convergence;
+            right = b * NearClipPlane/Convergence;
+            auto projection_right_eye = glm::frustum(left, right, bottom, top, NearClipPlane, FarClipPlane);
+
+            glColorMask(false, true, true, false);
+            render(rightView, projection_right_eye);
+            glClear(GL_DEPTH_BUFFER_BIT);
+        }
         // ***************************
         //         - WEBCAM -
         // ***************************
